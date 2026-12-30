@@ -5,7 +5,18 @@
 
 ![시연](docs/images/demo.gif)
 
-[전체 시연 영상 (27초, 소리 없음)](docs/demo.mp4)
+왼쪽은 App Lab의 예측 출력, 오른쪽은 실제 동작입니다. [전체 시연 영상 (27초, 소리 없음)](docs/demo.mp4)
+
+## 한눈에 보기
+
+| 항목 | 내용 |
+|---|---|
+| 목표 | 조이스틱 동작 3가지를 구분해 LED와 서보모터를 움직이기 |
+| 데이터 | 직접 수집한 동작 120개 (학습 90개, 시험 30개) |
+| 분류 | k-NN (k=5), scikit-learn 없이 numpy로 구현 |
+| 결과 | 시험 동작 30개 중 30개 정답 (한 사람, 같은 날 측정) |
+| 부품 | Arduino UNO Q, 조이스틱, 버튼, 서보모터 (RGB LED는 보드 내장) |
+| 언어 | C++ (MCU), Python (리눅스) |
 
 ## 동작
 
@@ -33,11 +44,25 @@ flowchart LR
 
 MCU와 리눅스는 Arduino RouterBridge의 `notify`로 값을 주고받습니다.
 
+시간을 맞춰야 하는 일은 MCU에, 계산이 필요한 일은 리눅스에 맡겼습니다. MCU는 `delay()`로 멈추지 않고 `millis()`로 지난 시간을 확인해 20ms마다 값을 보냅니다.
+
+```cpp
+void loop() {
+  if (millis() - lastSend >= 20) {  // 20ms마다, 초당 약 50번
+    lastSend = millis();
+    int x = analogRead(PIN_X);
+    int y = analogRead(PIN_Y);
+    int pressed = (digitalRead(PIN_BTN) == LOW) ? 1 : 0;
+    Bridge.notify("joy", x, y, pressed);
+  }
+}
+```
+
 | 파일 | 역할 |
 |---|---|
 | [`sketch/sketch.ino`](sketch/sketch.ino) | 조이스틱과 버튼 읽기, LED와 서보 제어 |
 | [`python/main.py`](python/main.py) | 동작 하나를 모아 저장하거나 분류하고, 결과를 MCU로 전송 |
-| [`python/gesture.py`](python/gesture.py) | 특징 계산과 k-NN 분류 (numpy로 직접 구현) |
+| [`python/gesture.py`](python/gesture.py) | 특징 계산과 k-NN 분류 (numpy로 구현) |
 | [`python/evaluate.py`](python/evaluate.py) | 정확도와 혼동 행렬 계산 |
 | `data/`, `data_test/` | 직접 수집한 학습 데이터 90개, 시험 데이터 30개 |
 
@@ -47,9 +72,32 @@ MCU와 리눅스는 Arduino RouterBridge의 `notify`로 값을 주고받습니�
 
 ## 분류 방법
 
-1. **특징:** 동작 하나를 숫자 2개, 즉 x와 y가 흔들린 폭(표준편차)으로 줄입니다. 한 축만 크게 흔들리면 좌우나 위아래, 두 축이 모두 크면 원입니다.
+버튼을 누르고 있던 동안의 값을 동작 하나로 보고, 세 단계로 분류합니다.
+
+1. **특징:** 동작마다 길이가 다르므로 숫자 2개, 즉 x와 y가 흔들린 폭(표준편차)으로 줄입니다.
 2. **분류:** 학습 데이터 중 가장 가까운 5개를 찾아 다수결로 정합니다.
 3. **모름 처리:** 가장 가까운 데이터도 기준 거리(0.2)보다 멀면 "모름"으로 답합니다.
+
+```python
+def feature(samples):
+    return np.std(np.array(samples), axis=0) / 512
+
+def predict(samples, train_x, train_y):
+    distance = np.linalg.norm(train_x - feature(samples), axis=1)
+    nearest = np.argsort(distance)[:K]
+    if distance[nearest[0]] > MAX_DIST:
+        return None  # 학습한 동작과 닮지 않았다
+    votes = [train_y[i] for i in nearest]
+    return max(LABELS, key=votes.count)
+```
+
+아래 그래프는 수집한 동작 120개를 이 두 숫자로 나타낸 것입니다. 점 하나가 동작 하나입니다.
+
+![동작별 x, y가 흔들린 폭](docs/images/features.png)
+
+- 한 축만 크게 흔들리면 좌우나 위아래, 두 축이 모두 크면 원입니다.
+- 좌우로 흔들 때 y가 변하는 것은 조이스틱 모듈이 90도 돌아간 방향으로 놓여 있기 때문으로 보입니다.
+- 지금 데이터는 `if`문 기준값으로도 나눌 수 있습니다. k-NN은 기준값을 직접 정하지 않고, 모은 데이터로 분류합니다.
 
 ## 정확도
 
@@ -82,6 +130,19 @@ MCU와 리눅스는 Arduino RouterBridge의 `notify`로 값을 주고받습니�
 - 처음에는 동작의 궤적을 점 32개로 맞춰 비교했는데, 같은 원이라도 시작 위치나 속도에 따라 값이 달라집니다.
 - 흔들린 폭만 쓰는 방식으로 바꾸자, 학습 데이터 안에서 비교한 결과가 30개 중 26개에서 30개 정답으로 올랐습니다.
 
+## 역할 구분
+
+이 프로젝트는 AI 코딩 도구인 Claude Code를 사용해 만들었습니다. 코드는 1단계부터 Claude Code로 작성했습니다.
+
+| 단계 | 직접 한 것 | Claude Code를 사용한 것 |
+|---|---|---|
+| 기획 | 주제와 부품 선정 | 단계별 일정과 구조 정리 |
+| 하드웨어 | 조이스틱, 버튼, 서보모터 배선 | 회로도 작성 |
+| 코드 | 외부 LED 대신 내장 LED를 쓰기로 결정 | C++와 파이썬 코드 작성, 서보 라이브러리 비교와 선택 |
+| 데이터와 분류 | 학습 동작 90개, 시험 동작 30개 수집 | 특징과 k-NN 설정 비교, 정확도 계산 |
+| 문제 해결 | 배선 재연결, 보드에서 값 확인 | 로그 분석과 원인 추정 |
+| 확인과 문서 | LED와 서보 작동 확인, 시연 촬영 | README 작성, 영상과 사진 편집 |
+
 ## 한계와 개선할 점
 
 - 흔들린 폭만 보므로 대각선 흔들기를 원과 구분하지 못합니다. x와 y의 상관관계 같은 특징을 추가하면 구분할 수 있을 것으로 봅니다.
@@ -102,4 +163,4 @@ MCU와 리눅스는 Arduino RouterBridge의 `notify`로 값을 주고받습니�
 
 ## 개발 환경
 
-Arduino UNO Q (`arduino:zephyr` 1.1.0) · Arduino_RouterBridge 0.4.4 · Arduino_HardwareServo 0.0.1 · Python 3.13 · numpy
+Arduino UNO Q (`arduino:zephyr` 1.1.0) · Arduino_RouterBridge 0.4.4 · Arduino_HardwareServo 0.0.1 · Python 3.13 · numpy · Claude Code
